@@ -18,6 +18,21 @@ and the app talks only to Hyundai's Bluelink servers.
 > Not affiliated with or endorsed by Hyundai. Bluelink is Hyundai's trademark. It uses the same calls as the
 > official app, which can change without notice. Use it at your own risk.
 
+## Install
+
+1. On your Android phone (Android 12 or newer), open the
+   [latest release](https://github.com/CommodoreCanadia64/Ionlink/releases/latest) and download
+   `Ionlink-<version>.apk`.
+2. Open the file. Android asks you to allow installing apps from your browser or file manager: allow it.
+   Play Protect may warn that it doesn't know the app; choose to install anyway.
+3. Open Ionlink and sign in with your **Bluelink Canada** account and PIN. Bluelink sends a code by email or
+   text the first time.
+
+Ionlink works only with Bluelink **Canada** accounts, and it was made for the Ioniq 5. Other Hyundai EVs on
+Bluelink Canada may work, but the picture is always an Ioniq 5.
+
+To update, install the newer APK over the old one; your sign-in is kept.
+
 ## Building
 
 Android SDK 35, JDK 17:
