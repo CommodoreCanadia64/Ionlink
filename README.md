@@ -31,7 +31,9 @@ and the app talks only to Hyundai's Bluelink servers.
 Ionlink works only with Bluelink **Canada** accounts, and it was made for the Ioniq 5. Other Hyundai EVs on
 Bluelink Canada may work, but the picture is always an Ioniq 5.
 
-To update, install the newer APK over the old one; your sign-in is kept.
+From 1.4 on, Ionlink checks here for new releases: an **⬆ Update** button shows in the app and a notification
+arrives when there's a new version. Tap it, allow Ionlink to install apps the first time, and confirm. Your
+sign-in is kept. (From 1.3, install the newer APK over the old one by hand.)
 
 ## Building
 

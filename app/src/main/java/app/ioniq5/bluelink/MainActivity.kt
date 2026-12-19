@@ -41,6 +41,7 @@ class MainActivity : Activity(), CarView.Host {
     private lateinit var title: TextView
     private lateinit var subtitle: TextView
     private lateinit var alertPill: TextView
+    private lateinit var updatePill: TextView
     private lateinit var refreshBtn: RoundBtn
     private lateinit var lightsBtn: RoundBtn
     private lateinit var motionBtn: RoundBtn
@@ -87,6 +88,7 @@ class MainActivity : Activity(), CarView.Host {
             w == "lock" -> if (m.ready) cmd("lock", "lock", C.LOCKC, "strong", 3)
             w == "map" -> face.sheet = "map"
             w == "refresh" -> Repo.send("refresh")
+            w == "update" -> face.sheet = "update"
             w == "battery" -> { face.batTab = "battery"; face.sheet = "battery" }
             w.startsWith("alert:") -> if (m.alerts.isNotEmpty()) { face.alertSel = (w.substringAfter(":").toIntOrNull() ?: 0).coerceIn(0, m.alerts.size - 1); face.sheet = "alert" }
         }
@@ -126,11 +128,13 @@ class MainActivity : Activity(), CarView.Host {
         main.post(tick)
         val fetched = Repo.stReal?.optLong("fetched") ?: 0
         if (Repo.now - fetched > 60) Repo.poll()
+        Updater.onChange = { render() }
+        Repo.scope.launch { Updater.check(applicationContext); main.post { render() } }
         render()
         gate.onStart()
     }
 
-    override fun onStop() { super.onStop(); Repo.unlisten(listener); main.removeCallbacks(tick); gate.onStop() }
+    override fun onStop() { super.onStop(); Updater.onChange = null; Repo.unlisten(listener); main.removeCallbacks(tick); gate.onStop() }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() { if (gate.locked) finish() else if (face.sheet != "") { face.sheet = ""; render() } else super.onBackPressed() }
@@ -161,6 +165,11 @@ class MainActivity : Activity(), CarView.Host {
         alertPill = text("", 11f, C.TXT, 500).apply {
             setPadding(dp(10f), dp(7f), dp(10f), dp(7f))
             setOnClickListener { car.haptic("light"); face.alertSel = 0; openSheet("alert") }
+        }
+        updatePill = text("", 11f, C.CYAN, 500).apply {
+            setPadding(dp(10f), dp(7f), dp(10f), dp(7f)); visibility = View.GONE
+            background = rounded(alpha(C.CYAN, 0.14f), 16f, context, alpha(C.CYAN, 0.6f))
+            setOnClickListener { car.haptic("light"); openSheet("update") }
         }
         lightsBtn = RoundBtn(this, { alpha(C.WHITE, if (model().lightsOn) 0.14f else 0.09f) }, { if (model().lightsOn) alpha(C.WHITE, 0.45f) else C.EDGE }, { _ ->
             val on = model().lightsOn
@@ -195,7 +204,7 @@ class MainActivity : Activity(), CarView.Host {
             Repo.send("refresh")
             render()
         }
-        header = row(8f, titleCol.weight() as LinearLayout, alertPill, lightsBtn, motionBtn, refreshBtn)
+        header = row(8f, titleCol.weight() as LinearLayout, updatePill, alertPill, lightsBtn, motionBtn, refreshBtn)
         root.addView(header, FrameLayout.LayoutParams(-1, dp(52f)).apply { leftMargin = dp(16f); rightMargin = dp(16f) })
     }
 
@@ -339,19 +348,20 @@ class MainActivity : Activity(), CarView.Host {
 
     private fun fillSheet(m: Model) {
         val name = face.sheet
-        sheetLayer.visibility = if (name != "" && m.ready) View.VISIBLE else View.GONE
+        sheetLayer.visibility = if (name != "" && (m.ready || name == "update")) View.VISIBLE else View.GONE
         if (sheetLayer.visibility != View.VISIBLE) return
-        val st = m.st!!
+        val st by lazy { m.st!! }
         val b = sheetBody
         b.removeAllViews()
         b.addView(FrameLayout(this).apply { addView(View(context).apply { background = rounded(alpha(C.WHITE, 0.22f), 2f, context) }, FrameLayout.LayoutParams(dp(36f), dp(4f)).apply { gravity = Gravity.CENTER_HORIZONTAL }) }, LinearLayout.LayoutParams(-1, dp(4f)))
         val svmAgo = Repo.svm?.optLong("taken")?.takeIf { it > 0 }?.let { Repo.now - it }
         val note = when (name) {
             "climate" -> if (m.running) "running" else "runs 10 min"
+            "update" -> "you have ${Updater.current(this)}"
             "camera" -> if (svmAgo == null) "no photos yet" else if (svmAgo < 3600) "${svmAgo / 60} min ago" else if (svmAgo < 172800) "${svmAgo / 3600} h ago" else "${svmAgo / 86400} days ago"
             else -> ""
         }
-        val heading = when (name) { "alert" -> if (m.alerts.size > 1) "ALERTS" else "ALERT"; "climate" -> "CLIMATE"; "charge" -> "CHARGING"; "battery" -> "BATTERY"; "camera" -> "CAMERAS"; else -> "WHERE IT IS" }
+        val heading = when (name) { "alert" -> if (m.alerts.size > 1) "ALERTS" else "ALERT"; "climate" -> "CLIMATE"; "charge" -> "CHARGING"; "battery" -> "BATTERY"; "camera" -> "CAMERAS"; "update" -> "UPDATE"; else -> "WHERE IT IS" }
         val close = text("✕", 15f, C.DIM).apply { gravity = Gravity.CENTER; setOnClickListener { face.sheet = ""; render() } }
         b.add(row(0f, text(heading, 12f, C.DIM, 400, 0.2f).weight(), text(note, 12f, C.DIM), close.width(36f)))
         when (name) {
@@ -430,6 +440,7 @@ class MainActivity : Activity(), CarView.Host {
                     }
                 }
             }
+            "update" -> updatePanel(b)
             "map" -> {
                 b.add(text(if (st.lat != null) String.format(Locale.US, "%.4f, %.4f", st.lat, st.lon) else "Bluelink hasn't said where the car is", 18f, C.TXT, 300))
                 b.add(text("where the car last reported, ${m.ago}", 12f, C.DIM), 6f)
@@ -439,6 +450,22 @@ class MainActivity : Activity(), CarView.Host {
                 })
             }
         }
+    }
+
+    private fun updateBtn(r: Updater.Release) = btn(when (val p = Updater.progress) {
+            in 0..100 -> "downloading… $p%"; 101 -> "installing…"; else -> "Update to ${r.version}" }, C.CYAN, "update", true) {
+        car.haptic("medium"); Updater.install(this, r)
+    }
+
+    private fun updatePanel(b: LinearLayout) {
+        val r = Updater.available(this)
+        if (r == null) { b.add(text("Ionlink is up to date.", 18f, C.TXT, 300)); return }
+        b.add(text("Ionlink ${r.version}", 22f, C.TXT, 300))
+        val notes = Updater.plain(r.notes)
+        if (notes.isNotEmpty()) b.add(text(notes, 13f, C.DIM, lines = 14), 8f)
+        b.add(updateBtn(r))
+        if (Updater.error.isNotEmpty()) b.add(text(Updater.error, 13f, C.AMBER, lines = 4), 8f)
+        if (r.page.isNotEmpty()) b.add(btn("See it on GitHub", C.TXT, "update-page", pill = true) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(r.page))) }, 8f)
     }
 
     private fun chargeText(m: Model): String {
@@ -471,8 +498,10 @@ class MainActivity : Activity(), CarView.Host {
         val err = Repo.stReal?.optString("error") ?: ""
         val need = !Repo.session.signedIn || err == "setup" || err == "otp" || Repo.session.otp != null
         signin.visibility = if (need && !Repo.testMode) View.VISIBLE else View.GONE
-        if (signin.visibility != View.VISIBLE || signin.childCount > 0 && signin.tag == stage + signinMsg + signinBusy) return
-        signin.tag = stage + signinMsg + signinBusy
+        val upd = Updater.available(this)
+        val tag = stage + signinMsg + signinBusy + (upd?.version ?: "") + Updater.progress + Updater.error
+        if (signin.visibility != View.VISIBLE || signin.childCount > 0 && signin.tag == tag) return
+        signin.tag = tag
         signin.removeAllViews()
         if (Repo.session.otp != null && stage == "") stage = "otp"
         val card = LinearLayout(this).apply {
@@ -527,6 +556,10 @@ class MainActivity : Activity(), CarView.Host {
         }
         if (signinMsg.isNotEmpty() && !signinBusy) add(text(signinMsg, 13f, C.RED, lines = 4))
         if (err != "" && err != "setup" && err != "otp" && stage == "") add(text(err, 13f, C.DIM, lines = 4))
+        if (upd != null) {
+            add(updateBtn(upd), 16f)
+            if (Updater.error.isNotEmpty()) add(text(Updater.error, 13f, C.AMBER, lines = 4), 8f)
+        }
         signin.addView(card, FrameLayout.LayoutParams(-1, -2).apply { gravity = Gravity.BOTTOM; setMargins(dp(12f), 0, dp(12f), dp(bottomInset + 12)) })
     }
 
@@ -550,6 +583,9 @@ class MainActivity : Activity(), CarView.Host {
             alertPill.background = rounded(alpha(ac, 0.16f), 16f, this, alpha(ac, 0.6f))
         } else alertPill.visibility = View.GONE
         refreshBtn.visibility = if (m.ready) View.VISIBLE else View.GONE
+        val upd = Updater.available(this)
+        updatePill.visibility = if (upd != null) View.VISIBLE else View.GONE
+        if (upd != null) updatePill.text = "⬆ ${upd.version}"
         lightsBtn.invalidate(); motionBtn.invalidate(); refreshBtn.invalidate()
         if (m.waking) refreshBtn.postInvalidateOnAnimation()
         fillChips(m); fillStatus(m); fillSheet(m); fillSignin(m)

@@ -98,6 +98,7 @@ class PollWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
         Repo.init(applicationContext)
         Repo.pollBlocking()
         CarWidget.updateAll(applicationContext)
+        try { Updater.notifyIfNew(applicationContext) } catch (e: Exception) { }
         return Result.success()
     }
 }
