@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- the app icon's long-press menu: each opens the app (behind the fingerprint), then does it -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="lock" android:enabled="true" android:icon="@drawable/ic_sc_lock"
+        android:shortcutShortLabel="@string/sc_lock" android:shortcutLongLabel="@string/sc_lock_long">
+        <intent android:action="app.ioniq5.bluelink.DO.lock" android:targetPackage="app.ionlink" android:targetClass="app.ioniq5.bluelink.MainActivity">
+            <extra android:name="do" android:value="lock" />
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="map" android:enabled="true" android:icon="@drawable/ic_sc_map"
+        android:shortcutShortLabel="@string/sc_map" android:shortcutLongLabel="@string/sc_map_long">
+        <intent android:action="app.ioniq5.bluelink.DO.map" android:targetPackage="app.ionlink" android:targetClass="app.ioniq5.bluelink.MainActivity">
+            <extra android:name="do" android:value="map" />
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="refresh" android:enabled="true" android:icon="@drawable/ic_sc_refresh"
+        android:shortcutShortLabel="@string/sc_refresh" android:shortcutLongLabel="@string/sc_refresh_long">
+        <intent android:action="app.ioniq5.bluelink.DO.refresh" android:targetPackage="app.ionlink" android:targetClass="app.ioniq5.bluelink.MainActivity">
+            <extra android:name="do" android:value="refresh" />
+        </intent>
+    </shortcut>
+</shortcuts>

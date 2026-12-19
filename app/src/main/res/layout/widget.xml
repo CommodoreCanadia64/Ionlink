@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/root"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/car" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitCenter" android:contentDescription="Ioniq 5" />
+    <TextView android:id="@+id/fallback" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:gravity="center" android:text="Ionlink" android:textColor="#ffffff" android:textSize="13sp" android:padding="12dp"
+        android:background="#cc000000" android:visibility="visible" />
+</FrameLayout>

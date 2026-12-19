@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sc_lock">Lock</string>
+    <string name="sc_lock_long">Lock the car</string>
+    <string name="sc_map">Find car</string>
+    <string name="sc_map_long">Where the car is</string>
+    <string name="sc_refresh">Refresh</string>
+    <string name="sc_refresh_long">Wake the car for its state</string>
+</resources>
