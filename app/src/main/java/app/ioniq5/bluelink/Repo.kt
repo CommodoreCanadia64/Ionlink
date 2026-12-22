@@ -21,7 +21,7 @@ object Repo {
     lateinit var session: Session
     lateinit var bl: Bluelink
     lateinit var face: Face
-    val images by lazy { Images(app) }
+    val images by lazy { Images { app.assets.open(it) } }
 
     var stReal: JSONObject? = null
     var act: JSONObject? = null
@@ -39,7 +39,10 @@ object Repo {
         if (::app.isInitialized) return
         app = c.applicationContext
         session = Session(app); bl = Bluelink(session); face = Face(app)
-        stReal = read("status.json"); act = read("action.json"); svm = read("svm.json")
+        stReal = read("status.json"); act = read("action.json")
+        // a command still marked as running when the app starts: Android closed the app before the car answered
+        if (act?.optString("state") == "running") { act!!.put("state", "unknown"); write("action.json", act) }
+         svm = read("svm.json")
     }
 
     fun listen(f: () -> Unit) { listeners += f }
@@ -65,17 +68,31 @@ object Repo {
 
     private fun fail(e: Exception) {
         val code = (e as? BluelinkError)?.code
-        val old = stReal ?: JSONObject()
-        old.put("ok", false).put("error", if (code == "setup" || code == "otp") code else (e.message ?: "error")).put("fetched", now)
+        val old = JSONObject((stReal ?: JSONObject()).toString())   // a copy: the screen may be reading the other one
+        val why = if (code == "setup" || code == "otp") code else if (e is java.io.IOException) "no connection to Bluelink" else (e.message ?: "error")
+        old.put("ok", false).put("error", why).put("tried", now)
         stReal = old; write("status.json", old)
     }
+
+    /** the last report, to carry over what a new one leaves out: also after a failed check, which only marks it */
+    private fun last() = stReal?.takeIf { it.has("model") }
+    private fun keep(s: JSONObject) { stReal = s; write("status.json", s) }
+
+    /** time to ask again: right after a failure two minutes is enough, else maxAge seconds */
+    fun stale(maxAge: Long): Boolean {
+        val s = stReal ?: return true
+        if (now - s.optLong("tried") < 120) return false
+        return !s.optBoolean("ok") || now - s.optLong("fetched") > maxAge
+    }
+
+    /** why the last check failed, in words for the status line; null when it worked or signing in is what's needed */
+    fun trouble(): String? = stReal?.takeIf { !testMode && !it.optBoolean("ok") }?.optString("error")?.takeIf { it != "" && it != "setup" && it != "otp" }
 
     /** the same, waiting for it (for the widget's background refresh) */
     fun pollBlocking() {
         if (!session.signedIn) return
         try {
-            val old = stReal?.takeIf { it.optBoolean("ok") }
-            val s = bl.status(false, old, light = true); stReal = s; write("status.json", s)
+            val s = bl.status(false, last(), light = true); keep(s)
             Notifier.check(app, s)
         } catch (e: Exception) { fail(e) }
     }
@@ -86,8 +103,7 @@ object Repo {
         polling = true
         scope.launch {
             try {
-                val s = bl.status(force, stReal?.takeIf { it.optBoolean("ok") })
-                stReal = s; write("status.json", s)
+                keep(bl.status(force, last()) { stReal = it; changed() })
             } catch (e: Exception) { fail(e) }
             polling = false
             changed(); then?.let { main.post(it) }
@@ -99,12 +115,19 @@ object Repo {
         val w = req.split(" ")
         val a = w[0]
         if (testMode) { testApply(a, w); return }
-        if (actNow()?.let { it.optString("state") == "running" && now - it.optLong("at") < 150 } == true) return
+        if (actNow()?.let { Model.busy(it, now) } == true) return
         scope.launch { run(a, w, 0) }
     }
 
-    private fun run(a: String, w: List<String>, attempt: Int) {
-        setAct(a, "running")
+    // one command at a time, with the look at the car that follows it: Bluelink refuses a second while one is going
+    private val carLock = Any()
+
+    /** locks the car, from the notification's Lock button; tell hears "done", "failed" or "sent" as soon as it's known */
+    fun lockBlocking(tell: (String) -> Unit) = run("lock", listOf("lock"), 0, tell)
+
+    private fun run(a: String, w: List<String>, attempt: Int, tell: (String) -> Unit = {}) { setAct(a, "running"); synchronized(carLock) { runNow(a, w, attempt, tell) } }
+
+    private fun runNow(a: String, w: List<String>, attempt: Int, tell: (String) -> Unit) {
         try {
             val tid: String? = when (a) {
                 "lock" -> bl.lock()
@@ -121,23 +144,25 @@ object Repo {
                 // charge-schedule <on 0|1> <only off-peak 0|1> <start min> <end min>
                 "charge-schedule" -> bl.chargeSchedule(w[1] == "1", w[2] == "1", w[3].toInt(), w[4].toInt())
                 "camera", "camera-last" -> { camera(a == "camera"); setAct(a, "done"); return }
-                "refresh" -> { stReal = bl.status(true, stReal?.takeIf { it.optBoolean("ok") }); write("status.json", stReal); setAct(a, "done"); return }
+                "refresh" -> { keep(bl.status(true, last()) { stReal = it; changed() }); setAct(a, "done"); return }
                 else -> throw BluelinkError("?", "unknown command $a")
             }
             val result = bl.waitFor(tid)
+            // the car has answered: say so now, and look at the car again quietly after
+            if (result == "done" && (a == "lock" || a == "unlock")) last()?.let { keep(JSONObject(it.toString()).put("locked", a == "lock")) }
+            setAct(a, result); tell(result)
             if (a != "lights" && a != "horn") {
                 Thread.sleep(3000)
-                try { stReal = bl.status(true, stReal?.takeIf { it.optBoolean("ok") }); write("status.json", stReal) } catch (e: Exception) { }
+                try { keep(bl.status(true, last())); changed() } catch (e: Exception) { }
             }
-            setAct(a, result)
         } catch (e: Exception) {
             // Bluelink takes one request per car at a time; if another is still going, wait and try again
             if ((e.message ?: "").contains("earlier inquiry") && attempt < 4) {
                 setAct(a, "running", "Bluelink is busy, trying again")
-                Thread.sleep(20000); run(a, w, attempt + 1); return
+                Thread.sleep(20000); setAct(a, "running"); runNow(a, w, attempt + 1, tell); return
             }
             if ((e as? BluelinkError)?.code in setOf("setup", "otp")) { fail(e) }
-            setAct(a, "failed", (e.message ?: "error").take(160))
+            setAct(a, "failed", (e.message ?: "error").take(160)); tell("failed")
         }
     }
 

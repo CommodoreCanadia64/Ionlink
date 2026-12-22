@@ -47,6 +47,10 @@ class Session(ctx: Context) {
         set(v) { p.edit().putString("otp", v?.let { JSONObject().put("u", it.userInfoUuid).put("e", it.email).put("p", it.phone ?: "").toString() }).apply() }
     var otpKey: String? get() = p.getString("otpKey", null); set(v) { p.edit().putString("otpKey", v).apply() }
 
+    /** how often Bluelink has refused the saved password in a row: after three it isn't tried again until the next sign-in,
+     *  as a changed password would otherwise be sent every half hour and could lock the account */
+    var refused: Int get() = p.getInt("refused", 0); set(v) { p.edit().putInt("refused", v).apply() }
+
     val signedIn get() = vehicle != null && refresh != null && pin != null
 
     fun signOut() { p.edit().clear().putString("deviceId", deviceId).apply() }
@@ -118,7 +122,8 @@ class Bluelink(val s: Session) {
 
     /** null when signed in; an OtpNeeded when Bluelink wants a one-time code for this phone first */
     fun login(user: String, pw: String, pin: String): OtpNeeded? {
-        s.username = user; s.password = pw; s.pin = pin
+        // kept only once Bluelink takes them, so a typo doesn't replace a sign-in that works
+        fun keep() { s.username = user; s.password = pw; s.pin = pin; s.refused = 0; s.otp = null }
         val r = post("v2/login", JSONObject().put("loginId", user).put("password", pw), anon())
         val e = r.json.optJSONObject("error")
         if (r.json.optJSONObject("responseHeader")?.optInt("responseCode") == 1 && e?.optString("errorCode") == "7110") {
@@ -127,10 +132,11 @@ class Bluelink(val s: Session) {
             val res = m.json.getJSONObject("result")
             val emails = res.optJSONArray("emailList")
             val otp = OtpNeeded(res.getString("userInfoUuid"), if (emails != null && emails.length() > 0) emails.getString(0) else user, res.optString("userPhone").ifEmpty { null })
-            s.otp = otp
+            keep(); s.otp = otp
             return otp
         }
         check(r.json)
+        keep()
         token(r.json.getJSONObject("result").getJSONObject("token"))
         loadVehicle()
         return null
@@ -173,7 +179,8 @@ class Bluelink(val s: Session) {
     }
 
     /** a fresh access token: from the refresh token, or by signing in again with the saved password */
-    private fun ensure() {
+    private fun ensure() = synchronized(this) { ensureNow() }
+    private fun ensureNow() {
         if (s.access != null && System.currentTimeMillis() / 1000 < s.validUntil) return
         val rt = s.refresh
         if (rt != null) {
@@ -189,7 +196,13 @@ class Bluelink(val s: Session) {
         }
         val u = s.username; val pw = s.password; val pin = s.pin
         if (u == null || pw == null || pin == null) throw BluelinkError("setup", "Sign in to Bluelink")
-        if (login(u, pw, pin) != null) throw BluelinkError("otp", "Bluelink wants a new sign-in code")
+        if (s.otp != null) throw BluelinkError("otp", "Bluelink wants a new sign-in code")
+        if (s.refused >= 3) throw BluelinkError("setup", "Bluelink refused the saved password. Sign in again.")
+        val otp = try { login(u, pw, pin) } catch (e: BluelinkError) {
+            if (!e.code.startsWith("http")) s.refused = s.refused + 1
+            throw e
+        }
+        if (otp != null) throw BluelinkError("otp", "Bluelink wants a new sign-in code")
     }
 
     private fun auth(): MutableMap<String, String> = headers().apply {
@@ -231,7 +244,7 @@ class Bluelink(val s: Session) {
 
     /** light: only the cached status (the background check), with the service, schedule, trips, report and
      *  location carried over from old */
-    fun status(force: Boolean, old: JSONObject?, light: Boolean = false): JSONObject {
+    fun status(force: Boolean, old: JSONObject?, light: Boolean = false, early: ((JSONObject) -> Unit)? = null): JSONObject {
         var v = s.vehicle ?: throw BluelinkError("setup", "Sign in to Bluelink")
         // a car saved before the app kept its VIN: read the vehicle list again once
         if (v.vin == null && !light) { try { loadVehicle(); v = s.vehicle ?: v } catch (e: Exception) { } }
@@ -242,6 +255,8 @@ class Bluelink(val s: Session) {
             // just sent, as the cache can still hold Bluelink's older copy
             try { val c = call("lstvhclsts"); check(c.json); status = overlay(c.json.getJSONObject("result").getJSONObject("status"), status) } catch (e: Exception) { }
         }
+        // what matters most is in: show it now, with the rest as it was, while the other calls run
+        if (early != null) early(CarParse.build(status, null, null, null, v, old, report = old?.optJSONObject("report")))
         val service = if (light) null else try { val x = call("nxtsvc"); check(x.json); x.json.getJSONObject("result").optJSONObject("maintenanceInfo") } catch (e: Exception) { null }
         val soc = if (light) null else try { val x = call("evc/selsoc"); check(x.json); x.json.optJSONArray("result") } catch (e: Exception) { null }
         // where the car is: asked only when it has moved (its odometer) or isn't known yet, as Find My Car takes the PIN

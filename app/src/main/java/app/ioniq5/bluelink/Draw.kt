@@ -77,10 +77,23 @@ class G(val c: Canvas) {
         c.drawLine(x1, y1, x2, y2, strokeP(stroke, width, if (round) Paint.Cap.ROUND else Paint.Cap.BUTT))
     }
 
-    fun path(pts: List<FloatArray>, closed: Boolean = false, fill: Any? = null, stroke: Any? = null, width: Float = 1f, round: Boolean = true) {
+    fun path(pts: List<FloatArray>, closed: Boolean = false, fill: Any? = null, stroke: Any? = null, width: Float = 1f, round: Boolean = true, smooth: Boolean = false) {
         if (pts.isEmpty()) return
         path.reset(); path.moveTo(pts[0][0], pts[0][1])
-        for (i in 1 until pts.size) path.lineTo(pts[i][0], pts[i][1])
+        if (!smooth || pts.size < 3) for (i in 1 until pts.size) path.lineTo(pts[i][0], pts[i][1])
+        else {
+            // a curve through every point, its bends no longer than the stretch they're on (so no loops at corners); a closed outline's repeated last point is left out
+            val n = if (closed && pts[0].contentEquals(pts.last())) pts.size - 1 else pts.size
+            fun at(i: Int) = if (closed) pts[(i + n) % n] else pts[i.coerceIn(0, n - 1)]
+            for (i in 0 until if (closed) n else n - 1) {
+                val p0 = at(i - 1); val p1 = at(i); val p2 = at(i + 1); val p3 = at(i + 2)
+                val seg = kotlin.math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+                val before = kotlin.math.hypot(p1[0] - p0[0], p1[1] - p0[1]); val after = kotlin.math.hypot(p3[0] - p2[0], p3[1] - p2[1])
+                val k1 = minOf(seg, before) / 3 / max(kotlin.math.hypot(p2[0] - p0[0], p2[1] - p0[1]), 0.001f)
+                val k2 = minOf(seg, after) / 3 / max(kotlin.math.hypot(p3[0] - p1[0], p3[1] - p1[1]), 0.001f)
+                path.cubicTo(p1[0] + (p2[0] - p0[0]) * k1, p1[1] + (p2[1] - p0[1]) * k1, p2[0] - (p3[0] - p1[0]) * k2, p2[1] - (p3[1] - p1[1]) * k2, p2[0], p2[1])
+            }
+        }
         if (closed) path.close()
         if (fill != null) c.drawPath(path, fillP(fill))
         if (stroke != null) c.drawPath(path, strokeP(stroke, width, if (round) Paint.Cap.ROUND else Paint.Cap.BUTT))

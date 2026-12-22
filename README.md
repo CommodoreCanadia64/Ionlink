@@ -13,7 +13,7 @@ charging.
 - Fingerprint lock on opening the app
 
 Your Bluelink sign-in stays on your phone: the password and PIN are encrypted with an Android Keystore key,
-and the app talks only to Hyundai's Bluelink servers.
+and the app talks only to Hyundai's Bluelink servers and, to look for new versions, GitHub.
 
 > Not affiliated with or endorsed by Hyundai. Bluelink is Hyundai's trademark. It uses the same calls as the
 > official app, which can change without notice. Use it at your own risk.

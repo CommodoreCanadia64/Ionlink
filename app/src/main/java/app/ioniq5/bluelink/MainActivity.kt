@@ -60,16 +60,17 @@ class MainActivity : Activity(), CarView.Host {
     private var stage = ""          // sign-in: "", "otp", "code"
     private var signinMsg = ""
     private var signinBusy = false
+    private var typed = emptyList<String>()   // what was typed, while signing in: a failed try doesn't empty the fields
 
     private val tick = object : Runnable {
         override fun run() {
             render()
-            val fetched = Repo.stReal?.optLong("fetched") ?: 0
-            if (Repo.now - fetched > 900) Repo.poll()
+            if (Repo.stale(900)) Repo.poll()
             main.postDelayed(this, 30000)
         }
     }
 
+    private val hintsOver = Runnable { render() }   // the status line, once the labels have faded
     private lateinit var gate: Gate
     private var pendingDo: String? = null
 
@@ -88,6 +89,7 @@ class MainActivity : Activity(), CarView.Host {
             w == "lock" -> if (m.ready) cmd("lock", "lock", C.LOCKC, "strong", 3)
             w == "map" -> face.sheet = "map"
             w == "refresh" -> Repo.send("refresh")
+            w == "charge" -> face.sheet = "charge"
             w == "update" -> face.sheet = "update"
             w == "battery" -> { face.batTab = "battery"; face.sheet = "battery" }
             w.startsWith("alert:") -> if (m.alerts.isNotEmpty()) { face.alertSel = (w.substringAfter(":").toIntOrNull() ?: 0).coerceIn(0, m.alerts.size - 1); face.sheet = "alert" }
@@ -107,7 +109,9 @@ class MainActivity : Activity(), CarView.Host {
         gate = Gate(this, root)   // the fingerprint lock, over everything
         // a shortcut or a notification's tap: done once the app is unlocked
         pendingDo = intent?.getStringExtra("do")
-        gate.onOpen = { runPending() }
+        gate.onOpen = { runPending(); render() }
+        // the app switcher's picture would show the car and where it is without the fingerprint
+        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         // the background check (notifications, the widget), and leave to post notifications
         CarWidget.schedule(this)
         if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
@@ -125,16 +129,16 @@ class MainActivity : Activity(), CarView.Host {
         super.onStart()
         Repo.listen(listener)
         face.hintUntil = System.currentTimeMillis() + 6000
+        main.postDelayed(hintsOver, 6100)
         main.post(tick)
-        val fetched = Repo.stReal?.optLong("fetched") ?: 0
-        if (Repo.now - fetched > 60) Repo.poll()
+        if (Repo.stale(60)) Repo.poll()
         Updater.onChange = { render() }
         Repo.scope.launch { Updater.check(applicationContext); main.post { render() } }
         render()
         gate.onStart()
     }
 
-    override fun onStop() { super.onStop(); Updater.onChange = null; Repo.unlisten(listener); main.removeCallbacks(tick); gate.onStop() }
+    override fun onStop() { super.onStop(); Updater.onChange = null; Repo.unlisten(listener); main.removeCallbacks(tick); main.removeCallbacks(hintsOver); gate.onStop() }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() { if (gate.locked) finish() else if (face.sheet != "") { face.sheet = ""; render() } else super.onBackPressed() }
@@ -146,7 +150,7 @@ class MainActivity : Activity(), CarView.Host {
         sheetBody.setPadding(dp(18f), dp(14f), dp(18f), dp(18f + bottomInset))
         header.requestLayout(); chips.requestLayout(); status.requestLayout()
         car.top = topInset + 6 + 52 + 12 + (if (Repo.testMode) 64 else 0)
-        car.bottom = 12 + 40 + bottomInset + 6
+        car.bottom = 12 + 48 + bottomInset + 6
         car.invalidate()
     }
 
@@ -260,7 +264,7 @@ class MainActivity : Activity(), CarView.Host {
         statusText = text("", 12f, C.TXT)
         status = row(8f, statusDot, statusText).apply { setPadding(dp(12f), dp(6f), dp(14f), dp(6f)) }
         statusDot.layoutParams = LinearLayout.LayoutParams(dp(7f), dp(7f))
-        root.addView(status, FrameLayout.LayoutParams(-2, dp(30f)).apply { gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL })
+        root.addView(status, FrameLayout.LayoutParams(-2, dp(42f)).apply { gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL })
     }
 
     private val actNames = mapOf("lock" to "locking", "unlock" to "unlocking", "climate-on" to "starting climate", "climate-off" to "stopping climate", "charge-on" to "starting charge", "charge-off" to "stopping charge", "limit" to "setting charge limit", "refresh" to "waking the car", "camera" to "taking photos (up to 3 min)", "camera-last" to "fetching the last photos", "lights" to "flashing the lights", "horn" to "sounding the horn", "precond-on" to "warming the battery", "precond-off" to "stopping the battery warm-up", "charge-schedule" to "saving the charge schedule")
@@ -268,29 +272,45 @@ class MainActivity : Activity(), CarView.Host {
 
     private fun fillStatus(m: Model) {
         val act = Repo.actNow()
-        val showAct = act != null && Repo.now - act.optLong("at") < 300
-        status.visibility = if (showAct || m.ready) View.VISIBLE else View.GONE
+        val showAct = act != null && (m.busy || Repo.now - act.optLong("at") < 300)
+        val trouble = Repo.trouble()
+        status.visibility = if (showAct || m.ready || trouble != null) View.VISIBLE else View.GONE
         val color: Int
         val t: String
         if (showAct) {
             val a = act!!.optString("action"); val s = act.optString("state"); val msg = act.optString("msg")
-            color = when (s) { "running" -> C.CYAN; "failed" -> C.RED; else -> C.GREEN }
+            color = when { m.busy -> C.CYAN; s == "failed" -> C.RED; s == "done" -> C.GREEN; else -> C.AMBER }
             t = when {
                 m.busy -> if (msg.isNotEmpty()) "$msg…" else "${(actNames[a] ?: a).replaceFirstChar { it.uppercase() }}…"
-                s == "failed" -> "${a.replace("-", " ").replaceFirstChar { it.uppercase() }} failed${if (msg.isNotEmpty()) ": $msg" else ""}"
-                s == "sent" -> "Sent to the car, no answer yet"
                 act.optBoolean("test") -> "Test: ${doneNames[a] ?: a} (not sent)"
-                else -> doneNames[a] ?: "Done"
+                else -> Model.outcome(s, doneNames[a] ?: "Done", a.replace("-", " ").replaceFirstChar { it.uppercase() }, msg)
             }
+            status.background = rounded(alpha(rgb(0x0b0c0e), 0.92f), 14f, this, alpha(color, 0.45f))
+        } else if (trouble != null) {
+            color = C.AMBER; t = "Couldn't refresh: $trouble"
             status.background = rounded(alpha(rgb(0x0b0c0e), 0.92f), 14f, this, alpha(color, 0.45f))
         } else if (m.ready) {
             val st = m.st!!
             color = if (m.driving) C.GREEN else m.batColor
             t = if (m.driving) (if (m.speed > 0) "${Math.round(m.speed)} km/h" else "car on")
-                else if (face.hintT > 0) "tap around the car for its location"
+                else if (face.hintT > 0) "hold the screen to see these labels again"
                 else "${st.battery}% · ${Math.round(st.range ?: 0.0)} ${st.rangeUnit}${if (st.charging == true) " · charging" else ""} · hold for labels"
             status.background = rounded(alpha(rgb(0x0b0c0e), 0.92f), 14f, this, if (m.driving) alpha(C.GREEN, 0.4f) else C.EDGE)
+            // at rest: the charge and the range, large, with no pill round them
+            if (!m.driving && face.hintT <= 0) {
+                status.background = null
+                statusDot.background = rounded(color, 4f, this)
+                statusText.text = SpannableStringBuilder().apply {
+                    fun part(s: String, size: Int, c: Int) { val i = length; append(s); setSpan(AbsoluteSizeSpan(size, true), i, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); setSpan(ForegroundColorSpan(c), i, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+                    part("${st.battery}", 28, C.TXT); part(" %", 14, C.DIM); part("     ", 14, C.DIM)
+                    part("${Math.round(st.range ?: 0.0)}", 28, C.TXT); part(" ${st.rangeUnit}", 14, C.DIM)
+                    if (st.charging == true) part("     charging", 14, C.GREEN)
+                }
+                statusText.typeface = Typeface.create(Typeface.SANS_SERIF, 300, false)
+                return
+            }
         } else return
+        statusText.typeface = Typeface.create(Typeface.SANS_SERIF, 400, false)
         statusDot.background = rounded(color, 4f, this)
         statusText.text = t
     }
@@ -330,6 +350,7 @@ class MainActivity : Activity(), CarView.Host {
 
     override fun openSheet(name: String) { face.sheet = name; render() }
     override fun refreshUi() = render()
+    override val locked get() = ::gate.isInitialized && gate.locked
 
     private fun gap(v: Float) = View(this).apply { layoutParams = LinearLayout.LayoutParams(1, dp(v)) }
 
@@ -385,12 +406,21 @@ class MainActivity : Activity(), CarView.Host {
                     btn("stop", C.TXT, "precond-off", false, pill = true) { cmd("precond-off", "precond-off", C.TXT, sec = 3) }.weight()))
                 b.add(text("warming the battery before a DC fast charge lets it charge faster", 11f, C.FAINT, lines = 2))
                 val lim = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-                lim.addView(text("limit", 12f, C.DIM).width(44f))
+                lim.addView(text("home", 12f, C.DIM).width(44f))
                 for (p in listOf(60, 70, 80, 90, 100)) {
-                    lim.addView(btn("$p", C.GREEN, "limit$p", p == st.limitAC, pill = true) { if (p != st.limitAC) cmd("limit $p ${st.limitDC ?: 80}", "limit$p", C.GREEN) }.weight()
+                    lim.addView(btn("$p", C.GREEN, "limit$p", p == st.limitAC, pill = true) { if (p != st.limitAC) cmd("limit $p ${st.limitDC}", "limit$p", C.GREEN) }.weight()
                         .apply { (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6f) })
                 }
-                b.add(lim)
+                // both limits go to the car together, so each needs the other: until they're read, nothing is guessed
+                val fast = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                fast.addView(text("fast", 12f, C.DIM).width(44f))
+                for (p in listOf(60, 70, 80, 90, 100)) {
+                    fast.addView(btn("$p", C.CYAN, "limitDC$p", p == st.limitDC, pill = true) { if (p != st.limitDC) cmd("limit ${st.limitAC} $p", "limitDC$p", C.CYAN) }.weight()
+                        .apply { (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6f) })
+                }
+                b.add(row(0f, text("CHARGE LIMITS", 12f, C.DIM, 400, 0.2f).weight(), text("%", 12f, C.DIM)), 18f)
+                if (st.limitAC != null && st.limitDC != null) { b.add(lim); b.add(fast, 8f) }
+                else b.add(text("not read yet: refresh to see them", 12f, C.DIM))
                 chargeSchedule(b, st)
             }
             "battery" -> {
@@ -521,16 +551,17 @@ class MainActivity : Activity(), CarView.Host {
             "", "login" -> {
                 add(text(if (err == "otp") "Bluelink wants a new sign-in code" else "Sign in to Hyundai Bluelink", 19f, C.TXT, lines = 2))
                 add(text("Your MyHyundai (Canada) email and password, and the 4-digit PIN for remote commands. They stay on this phone, the password and PIN encrypted.", 13f, C.DIM, lines = 5))
-                val email = field("email", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, Repo.session.username ?: "")
-                val pw = field("password", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-                val pin = field("PIN", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+                val email = field("email", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, typed.getOrNull(0) ?: Repo.session.username ?: "")
+                val pw = field("password", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD, typed.getOrNull(1) ?: "")
+                val pin = field("PIN", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD, typed.getOrNull(2) ?: "")
                 add(email); add(pw, 8f); add(pin, 8f)
                 add(btn(if (signinBusy) "signing in…" else "Sign in", C.CYAN, "signin", true) {
                     if (signinBusy) return@btn
                     val e = email.text.toString().trim(); val p = pw.text.toString(); val n = pin.text.toString().trim()
                     work("") {
+                        typed = listOf(e, p, n)
                         val otp = Repo.bl.login(e, p, n)
-                        main.post { stage = if (otp != null) "otp" else ""; if (otp == null) { Repo.stReal = null; Repo.poll() } }
+                        main.post { typed = emptyList(); stage = if (otp != null) "otp" else ""; if (otp == null) { Repo.stReal = null; Repo.poll() } }
                     }
                 })
             }
@@ -570,7 +601,7 @@ class MainActivity : Activity(), CarView.Host {
         val st = m.st
         title.text = (st?.model ?: "Ioniq 5").uppercase()
         if (Repo.testMode) { subtitle.text = "TEST MODE · hold name to end"; subtitle.setTextColor(C.AMBER); subtitle.typeface = Typeface.create(Typeface.SANS_SERIF, 500, false) }
-        else { subtitle.text = if (m.ready) "${st!!.year ?: ""} · updated ${m.ago}" else "ionlink"; subtitle.setTextColor(C.DIM); subtitle.typeface = Typeface.create(Typeface.SANS_SERIF, 400, false) }
+        else { subtitle.text = if (m.ready) (if (m.alerts.isEmpty() && Updater.available(this) == null) "${st!!.year ?: ""} · " else "") + "updated ${m.ago}" else "ionlink"; subtitle.setTextColor(C.DIM); subtitle.typeface = Typeface.create(Typeface.SANS_SERIF, 400, false) }
         if (m.alerts.isNotEmpty()) {
             val ac = if (m.alertBad) C.RED else C.AMBER
             alertPill.visibility = View.VISIBLE

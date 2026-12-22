@@ -37,8 +37,9 @@ class CarWidget : AppWidgetProvider() {
 
     companion object {
         fun schedule(ctx: Context) {
-            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("poll", ExistingPeriodicWorkPolicy.KEEP,
-                PeriodicWorkRequestBuilder<PollWorker>(30, TimeUnit.MINUTES).build())
+            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("poll", ExistingPeriodicWorkPolicy.UPDATE,
+                PeriodicWorkRequestBuilder<PollWorker>(30, TimeUnit.MINUTES)
+                    .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()).build())
         }
 
         fun updateAll(ctx: Context) {
@@ -99,6 +100,24 @@ class PollWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
         Repo.pollBlocking()
         CarWidget.updateAll(applicationContext)
         try { Updater.notifyIfNew(applicationContext) } catch (e: Exception) { }
+        return Result.success()
+    }
+}
+
+/** the Lock button on "Car left unlocked": Android asks for the phone's own unlock first, then this hands it to a worker */
+class LockReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(ctx: Context, i: Intent) {
+        Notifier.locking(ctx, "running")
+        WorkManager.getInstance(ctx).enqueueUniqueWork("lock", androidx.work.ExistingWorkPolicy.KEEP,
+            androidx.work.OneTimeWorkRequestBuilder<LockWorker>().setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST).build())
+    }
+}
+
+class LockWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
+    override suspend fun doWork(): Result {
+        Repo.init(applicationContext)
+        if (Repo.session.signedIn) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Repo.lockBlocking { Notifier.locking(applicationContext, it) } }
+        else Notifier.locking(applicationContext, "failed")
         return Result.success()
     }
 }

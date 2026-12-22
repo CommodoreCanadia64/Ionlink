@@ -14,6 +14,7 @@ class CarView(ctx: Context, val host: Host) : View(ctx) {
     interface Host {
         fun openSheet(name: String)
         fun refreshUi()
+        val locked: Boolean
     }
 
     var top = 0f      // dp from the top where the car's box starts
@@ -56,9 +57,14 @@ class CarView(ctx: Context, val host: Host) : View(ctx) {
         }
         g.translate(16f, top) { CarPainter.draw(g, m, f, Repo.images, time, true) }
         canvas.restore()
-        if (m.anim || face.fxOn || face.hintT > 0 || m.shooting || m.waking || m.driving) postInvalidateOnAnimation()
-        else postInvalidateDelayed(1000)
+        // drawn again only while something moves: taps' effects at 60 a second, the rest at 30, and nothing behind a
+        // panel or the lock. One timer, restarted: every change of state draws too, and they mustn't add up.
+        removeCallbacks(again)
+        if (host.locked) return
+        if (face.fxOn) postDelayed(again, 14)
+        else if (face.sheet == "" && (m.anim || face.hintT > 0 || m.shooting || (m.driving && face.animOn))) postDelayed(again, 30)
     }
+    private val again = Runnable { invalidate() }
 
     private val gestures = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent) = true
@@ -116,7 +122,7 @@ class CarView(ctx: Context, val host: Host) : View(ctx) {
         val onDash = px > 975 && px < 1085 && py > 110 && py < 590
         if (onHood && m.ready && !m.busy) { haptic("strong"); face.effect("horn", C.WHITE, 5); send("horn") }
         else if (onDash && m.ready && !m.busy) { haptic("strong"); face.effect("climate-on", m.climaColor, 3); send(climateReq()) }
-        else { haptic("light"); face.hintUntil = System.currentTimeMillis() + 5000 }
+        else { haptic("light"); face.hintUntil = System.currentTimeMillis() + 5000; postDelayed({ host.refreshUi() }, 5100) }
         host.refreshUi(); invalidate()
     }
 

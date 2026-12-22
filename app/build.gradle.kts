@@ -13,8 +13,8 @@ android {
         applicationId = "app.ionlink"
         minSdk = 31
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.4"
+        versionCode = 12
+        versionName = "1.5"
     }
     // signed with the car apps' own key when it's on this machine (~/projects/keys, backed up in the phone's
     // Documents), so an update always installs over the last one; anyone else builds with the usual debug key
@@ -40,4 +40,6 @@ android {
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")   // the real one: Android's is only stubs in tests
 }

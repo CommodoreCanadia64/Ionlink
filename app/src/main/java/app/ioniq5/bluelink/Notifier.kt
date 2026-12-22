@@ -26,15 +26,34 @@ object Notifier {
         action = "app.ioniq5.bluelink.DO.$what"; putExtra("do", what); flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
     }
 
-    private fun send(ctx: Context, key: String, title: String, text: String, what: String) {
+    private fun send(ctx: Context, key: String, title: String, text: String, what: String, lockBtn: Boolean = false, quiet: Boolean = false) {
         val nm = channel(ctx)
         val pi = PendingIntent.getActivity(ctx, key.hashCode(), open(ctx, what), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = android.app.Notification.Builder(ctx, CH).setSmallIcon(R.drawable.ic_stat_car).setContentTitle(title).setContentText(text)
-            .setStyle(android.app.Notification.BigTextStyle().bigText(text)).setContentIntent(pi).setAutoCancel(true).build()
+            .setStyle(android.app.Notification.BigTextStyle().bigText(text)).setContentIntent(pi).setAutoCancel(true).setOnlyAlertOnce(quiet).apply {
+                if (lockBtn) addAction(android.app.Notification.Action.Builder(null, "Lock", PendingIntent.getBroadcast(ctx, 1, Intent(ctx, LockReceiver::class.java),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).setAuthenticationRequired(true).build())
+            }.build()
         try { nm.notify(key.hashCode(), n) } catch (e: SecurityException) { }   // notifications not allowed
     }
 
     private fun cancel(ctx: Context, key: String) = channel(ctx).cancel(key.hashCode())
+
+    /** the "left unlocked" notification while its Lock button works, and how it went */
+    fun locking(ctx: Context, state: String) = when (state) {
+        "running" -> send(ctx, "unlocked", "Locking the car…", "Waiting for the car to answer.", "car", quiet = true)
+        "done" -> send(ctx, "unlocked", "Car locked", "The car says it's locked.", "car", quiet = true)
+        "sent" -> send(ctx, "unlocked", "Lock not confirmed", "Sent, but the car hasn't answered. Check it, or try again.", "car", lockBtn = true)
+        else -> send(ctx, "unlocked", "Couldn't lock the car", "It may still be unlocked. Try again, or tap to open the app.", "car", lockBtn = true)
+    }
+
+    /** how charging ended, in words: dc for a fast charger, which stops at its own limit */
+    fun chargeEnd(b: Int, dc: Boolean, limitAC: Int?, limitDC: Int?, plugged: Boolean): Pair<String, String> {
+        val lim = if (dc) limitDC else limitAC
+        val which = if (dc) "fast-charge limit" else "limit"
+        return if (lim != null && b >= lim - 1) "Charged to $b%" to "Charging finished at your ${lim}% $which."
+        else "Charging stopped at $b%" to if (!plugged) "Unplugged at $b%." else if (lim != null) "Still plugged in, short of your ${lim}% $which." else "Still plugged in."
+    }
 
     fun check(ctx: Context, s: JSONObject) {
         if (!s.optBoolean("ok")) return
@@ -46,7 +65,7 @@ object Notifier {
         val settled = parked && updated > 0 && now - updated > SETTLE
         // what should be showing now: key → title, text, where a tap goes
         val want = LinkedHashMap<String, Triple<String, String, String>>()
-        if (settled && s.opt("locked") == false) want["unlocked"] = Triple("Car left unlocked", "Tap to lock it.", "lock")
+        if (settled && s.opt("locked") == false) want["unlocked"] = Triple("Car left unlocked", "Lock it from here, or tap to open the app.", "car")
         if (settled) {
             val open = mutableListOf<String>()
             val names = mapOf("front_left" to "driver's door", "front_right" to "passenger door", "back_left" to "rear left door", "back_right" to "rear right door")
@@ -65,17 +84,17 @@ object Notifier {
             val key = "alert:" + if (kind in setOf("fuel", "battery", "aux", "service")) kind else "$kind:$text"
             want[key] = Triple(text, Model.ALERTHELP[kind] ?: "", "alert:$i")
         }
-        for ((k, v) in want) if (k !in sent) send(ctx, k, v.first, v.second, v.third)
+        for ((k, v) in want) if (k !in sent) send(ctx, k, v.first, v.second, v.third, lockBtn = k == "unlocked")
         // cleared: forget it (so it's sent again if it comes back) and take its notification down
         for (k in sent) if (k !in want) cancel(ctx, k)
 
         // charging: the moment it stops, finished or not
         val was = p.getBoolean("charging", false); val isCh = s.optBoolean("charging")
         if (was && !isCh) {
-            val b = s.optInt("battery", -1); val lim = s.optInt("limitAC", 100)
-            if (b >= lim - 1) send(ctx, "charged", "Charged to $b%", "Charging finished at your ${lim}% limit.", "battery")
-            else send(ctx, "charged", "Charging stopped at $b%", if (s.optBoolean("plugged")) "Still plugged in, short of your ${lim}% limit." else "Unplugged at $b%.", "battery")
+            val (title, text) = chargeEnd(s.optInt("battery", -1), p.getBoolean("dc", false), s.optInt("limitAC", -1).takeIf { it > 0 }, s.optInt("limitDC", -1).takeIf { it > 0 }, s.optBoolean("plugged"))
+            send(ctx, "charged", title, text, "battery")
         }
-        p.edit().putStringSet("keys", want.keys.toSet()).putBoolean("charging", isCh).apply()
+        p.edit().putStringSet("keys", want.keys.toSet()).putBoolean("charging", isCh)
+            .putBoolean("dc", if (isCh) s.optString("plugType") == "DC" else p.getBoolean("dc", false)).apply()
     }
 }

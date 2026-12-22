@@ -1,6 +1,5 @@
 package app.ioniq5.bluelink
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
@@ -19,9 +18,11 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /** the render and the parts drawn over it (open hood, liftgate, charge port) */
-class Images(private val ctx: Context) {
-    private fun load(name: String): Bitmap? = try { ctx.assets.open(name).use { BitmapFactory.decodeStream(it) } } catch (e: Exception) { null }
+class Images(private val open: (String) -> java.io.InputStream) {
+    private fun load(name: String): Bitmap? = try { open(name).use { BitmapFactory.decodeStream(it) } } catch (e: Exception) { null }
     val car = load("cabin-render.png")
+    // soft light on the ground, made by tools/lights.py: the lit floor, the headlights' beams, the taillights' glow
+    val floor = load("light/floor.png"); val beams = load("light/beams.png"); val tails = load("light/tails.png")
     val bay = load("parts/bay.png"); val shade = load("parts/shade.png")
     val hood = load("parts/hood.png"); val hoodEdge = load("parts/hood_edge.png")
     val gate = load("parts/gate.png"); val gateEdge = load("parts/gate_edge.png")
@@ -78,7 +79,7 @@ object CarPainter {
 
     /** the whole car in a box of f.UW x f.UH dp, at the canvas's origin; live adds what moves and the tap effects */
     fun draw(g: G, m: Model, f: Frame, im: Images, time: Float, live: Boolean) {
-        sideways(g, f) { underglow(g, m, f) }
+        sideways(g, f) { ground(g, m, f, im) }
         car(g, m, f, im, time)
         sideways(g, f) { still(g, m, f, im) }
         if (live && m.anim) sideways(g, f) { moving(g, m, f, time) }
@@ -90,13 +91,29 @@ object CarPainter {
         g.rotate(-90f, f.UW / 2, f.UH / 2) { g.translate((f.UW - f.boxW) / 2, (f.UH - f.carBoxH) / 2) { block() } }
     }
 
-    private fun underglow(g: G, m: Model, f: Frame) {
-        val glow = if (m.charging) C.GREEN else if (m.running) m.climaColor else rgb(0x8a96a3)
+    /** what the car stands on: a faintly lit floor, dark under the car, the light of its lamps on it, and the colour of
+     *  charging or climate while one runs */
+    private fun ground(g: G, m: Model, f: Frame, im: Images) {
+        val K = f.K
+        g.image(im.floor, f.X(-250f), f.Y(-300f), 2000 * K, 1300 * K)
+        if (m.lightsOn) {
+            g.image(im.beams, f.X(1360f), f.Y(-300f), 700 * K, 1300 * K)
+            g.image(im.tails, f.X(-420f), f.Y(-200f), 540 * K, 1100 * K)
+        }
+        if (!m.running && !m.charging) return
+        val glow = if (m.charging) C.GREEN else m.climaColor
         val cx = f.ix + f.W / 2; val cy = f.iy + f.H / 2
         g.scale(2.1f, 1f, cx, cy) {
-            g.circle(cx, cy, f.H * 0.62f, fill = radial(cx, cy, f.H * 0.62f, alpha(glow, if (m.running || m.charging) 0.22f else 0.10f), alpha(glow, 0.04f), CLEAR))
+            g.circle(cx, cy, f.H * 0.62f, fill = radial(cx, cy, f.H * 0.62f, alpha(glow, 0.22f), alpha(glow, 0.04f), CLEAR))
         }
     }
+
+    /** the outline of something to tap: a fine, smooth line with a soft halo, plain enough to read as a button */
+    private fun touch(g: G, pts: List<FloatArray>, c: Int, strength: Float = 1f, closed: Boolean = true) {
+        for ((w, a) in HALO) g.path(pts, closed = closed, stroke = alpha(c, a * strength), width = w, smooth = true)
+        g.path(pts, closed = closed, stroke = alpha(mix(c, C.WHITE, 0.35f), 0.9f * strength), width = 1.5f, smooth = true)
+    }
+    private val HALO = listOf(9f to 0.04f, 6.5f to 0.06f, 4.2f to 0.10f, 2.8f to 0.16f)
 
     private fun car(g: G, m: Model, f: Frame, im: Images, time: Float) {
         val bmp = im.car ?: return
@@ -124,6 +141,18 @@ object CarPainter {
             g.line(x1, y, x2, y, stroke = linear(x1, y, x2, y, CLEAR, lc, lc, lc, lc, lc, CLEAR), width = w * wk)
         }
     }
+
+    /** a light along a door's edge, following the car's side (Body.SIDE), fading out at both ends */
+    private fun sill(g: G, f: Frame, d: Door, c: Int, hi: Int, k: Float) {
+        val left = d.hy < 350
+        val pts = Body.SIDE.filter { it[0] > d.x0 + 6 && it[0] < d.hx - 44 }.map { floatArrayOf(f.X(it[0]), f.Y(if (left) it[1] - 5 else 705 - it[1])) }
+        if (pts.size < 2) return
+        val x0 = pts.first()[0]; val x1 = pts.last()[0]
+        fun fade(q: Int) = linear(x0, 0f, x1, 0f, CLEAR, q, q, q, q, q, CLEAR)
+        for ((w, a) in SILLGLOW) g.path(pts, stroke = fade(alpha(c, a * k)), width = w, smooth = true)
+        g.path(pts, stroke = fade(alpha(hi, k)), width = 1.7f, smooth = true)
+    }
+    private val SILLGLOW = listOf(15f to 0.04f, 11f to 0.06f, 7.5f to 0.10f, 5f to 0.18f, 3f to 0.35f)
 
     private fun still(g: G, m: Model, f: Frame, im: Images) {
         val st = m.st
@@ -187,7 +216,7 @@ object CarPainter {
             if (!open && m.ready && st!!.locked != null) {
                 val c = if (st.locked == true) C.LOCKC else C.UNLOCKC
                 val hi = if (st.locked == true) C.LOCKHI else C.UNLOCKHI
-                glowLine(g, ix + (d.x0 + 10) * K, ix + (d.hx - 12) * K, iy + d.hy * K, c, mix(hi, C.WHITE, 0.25f), 1.9f)
+                sill(g, f, d, c, mix(hi, C.WHITE, 0.25f), 1f)
             }
             if (win && !open) glowLine(g, ix + (d.x0 + 30) * K, ix + (d.hx - 40) * K, iy + d.wy * K, C.CYAN, C.CYANHI, 1.4f, 1.7f)
         }
@@ -222,20 +251,18 @@ object CarPainter {
         // what can be touched, outlined faintly while parked
         if (m.ready && !m.driving) {
             if (!m.hoodOpen) {
-                val hl = f.pts(Geo.HOODLINE)
-                for ((w, s) in C.GLOWL) g.path(hl, stroke = if (s == 1f) alpha(C.WHITE, 0.6f) else alpha(rgb(0xe8f2ff), s * 0.9f), width = w * 1.25f)
+                touch(g, f.pts(Geo.HOODLINE), rgb(0xe8f2ff), 0.85f)
             }
-            val dl = f.pts(Geo.DASHLINE)
-            g.path(dl, stroke = alpha(C.HEAT, 0.07f), width = 12f)
-            g.path(dl, stroke = alpha(C.HEAT, 0.16f), width = 6f)
-            g.path(dl, stroke = alpha(rgb(0xffb38a), 0.45f), width = 2.2f)
-            if (!m.portOpen) g.path(f.pts(Geo.PORTLINE), stroke = alpha(C.CYAN, 0.65f), width = 1.2f)
-            if (!m.battOn) {
-                val B = Geo.BATT
-                g.rect(ix + B[0] * K, iy + B[1] * K, B[2] * K, B[3] * K, radius = 16 * K, stroke = alpha(C.GREEN, 0.55f), width = 1.2f)
-                g.rect(ix + (B[0] + B[2] * 0.34f) * K, iy + (B[1] - 16) * K, B[2] * 0.32f * K, 13 * K, radius = 4 * K, stroke = alpha(C.GREEN, 0.55f), width = 1.2f)
+            touch(g, f.pts(Geo.DASHLINE), rgb(0xff9a68), 0.8f)
+            if (!m.portOpen) touch(g, f.pts(Geo.PORTLINE), C.CYAN, 0.85f)
+            if (!m.battOn) battery(g, m, f, 0f, false)
+            for (c in listOf(958f to 28f, 958f to 672f, 1478f to 350f, 22f to 350f)) {
+                val x = ix + c.first * K; val y = iy + c.second * K
+                g.circle(x, y, 21 * K, fill = alpha(rgb(0x05080a), 0.45f))
+                for ((w, a) in HALO) g.circle(x, y, 21 * K, stroke = alpha(C.CYAN, a), width = w)
+                g.circle(x, y, 21 * K, stroke = alpha(mix(C.CYAN, C.WHITE, 0.35f), 0.85f), width = 1.4f)
+                g.circle(x, y, 6 * K, fill = alpha(C.CYAN, 0.8f))
             }
-            for (c in listOf(958f to 28f, 958f to 672f, 1478f to 350f, 22f to 350f)) g.circle(ix + c.first * K, iy + c.second * K, 22 * K, stroke = alpha(C.CYAN, 0.6f), width = 1.2f)
         }
     }
 
@@ -257,27 +284,12 @@ object CarPainter {
 
     private fun lights(g: G, m: Model, f: Frame) {
         val ix = f.ix; val iy = f.iy; val W = f.W; val H = f.H; val K = f.K
-        val pcx = ix + W + 0.34f * W
-        g.scale(1.5f, 1f, pcx, iy + H / 2) {
-            g.circle(pcx, iy + H / 2, 0.42f * W, fill = radial(pcx, iy + H / 2, 0.42f * W, alpha(rgb(0xe8f2ff), 0.10f), alpha(rgb(0xd6eaff), 0.04f), CLEAR))
-        }
         for (lamp in lamps()) {
             val lp = f.pts(lamp)
-            g.path(lp, stroke = alpha(rgb(0xdfefff), 0.07f), width = 22f)
-            g.path(lp, stroke = alpha(rgb(0xe8f3ff), 0.18f), width = 13f)
-            g.path(lp, stroke = alpha(rgb(0xf4f9ff), 0.5f), width = 7f)
-            g.path(lp, stroke = alpha(C.WHITE, 0.85f), width = 3f)
+            for ((w, a) in LAMPGLOW) g.path(lp, stroke = alpha(rgb(0xe4f1ff), a), width = w, smooth = true)
+            g.path(lp, stroke = C.WHITE, width = 2.2f, smooth = true)
         }
         for (hy in listOf(100f, 600f)) {
-            val fx0 = ix + (noseAt(hy) - 4) * K
-            val reach = f.boxW + 4 - fx0
-            val ly = iy + hy * K
-            val out = if (hy < 350) -1 else 1
-            for ((c0, c1) in listOf(1f to 0.04f, 0.85f to 0.045f, 0.7f to 0.05f, 0.55f to 0.06f, 0.4f to 0.07f, 0.26f to 0.09f)) {
-                val e = 0.32f * H * c0; val o = 24 * K * (0.4f + c0); val mm = ly + out * 0.1f * H * c0
-                g.path(listOf(floatArrayOf(fx0, ly - o), floatArrayOf(fx0 + reach, mm - e), floatArrayOf(fx0 + reach, mm + e), floatArrayOf(fx0, ly + o)), closed = true,
-                    fill = linear(fx0, 0f, fx0 + reach, 0f, alpha(rgb(0xf2f8ff), c1 * 2.2f), alpha(rgb(0xd6eaff), c1 * 0.7f), CLEAR))
-            }
             val seg = Geo.NOSE.filter { abs(it[0] - hy) <= 30 }.map { floatArrayOf(ix + (it[1] - 7) * K, iy + it[0] * K) }
             g.path(seg, stroke = alpha(C.WHITE, 0.14f), width = 5f)
             g.path(seg, stroke = C.WHITE, width = 1.8f)
@@ -285,13 +297,7 @@ object CarPainter {
         for (ty in listOf(120f, 180f, 520f, 580f)) {
             val rx0 = ix + (tailAt(ty) + 17) * K
             val ly = iy + ty * K
-            val out = if (ty < 350) -1 else 1
-            for ((c0, c1) in listOf(1f to 0.035f, 0.8f to 0.04f, 0.6f to 0.05f, 0.4f to 0.065f, 0.22f to 0.08f)) {
-                val e = 0.2f * H * c0; val o = 18 * K * (0.4f + c0); val mm = ly + out * 0.07f * H * c0
-                g.path(listOf(floatArrayOf(rx0, ly - o), floatArrayOf(0f, mm - e), floatArrayOf(0f, mm + e), floatArrayOf(rx0, ly + o)), closed = true,
-                    fill = linear(rx0, 0f, 0f, 0f, alpha(rgb(0xff2a3a), c1 * 2.2f), alpha(rgb(0xff2a3a), c1 * 0.75f), CLEAR))
-            }
-            g.scale(0.5f, 1f, rx0, ly) { g.circle(rx0, ly, 60 * K, fill = radial(rx0, ly, 60 * K, alpha(rgb(0xff4a58), 0.55f), alpha(rgb(0xff2a3a), 0.14f), CLEAR)) }
+            g.scale(0.5f, 1f, rx0, ly) { g.circle(rx0, ly, 60 * K, fill = radial(rx0, ly, 60 * K, alpha(rgb(0xff4a58), 0.38f), alpha(rgb(0xff2a3a), 0.09f), CLEAR)) }
         }
         val ps = 5 * K
         for (q in Geo.TAILDIM) g.rect(f.X(q[0]) - ps / 2, f.Y(q[1]) - ps / 2, ps, ps, radius = 0.6f, fill = alpha(rgb(0x5a1418), 0.55f))
@@ -322,20 +328,23 @@ object CarPainter {
         }
     }
 
+    private val LAMPGLOW = listOf(20f to 0.025f, 16f to 0.035f, 12.5f to 0.05f, 9.5f to 0.07f, 7f to 0.11f, 5f to 0.22f, 3.6f to 0.45f)
     private fun lamps() = listOf(Geo.LAMPL, Geo.LAMPL.map { floatArrayOf(it[0], 700 - it[1]) })
 
     /** the battery in the cargo area: green charging, orange warming; moving adds the shimmer, chevrons and heat waves */
     private fun battery(g: G, m: Model, f: Frame, time: Float, moving: Boolean) {
         val K = f.K; val B = Geo.BATT
         val t = if (m.charging && m.precond) 0.5f + 0.5f * sinf(time * 1.8f) else if (m.charging) 0f else 1f
-        val bc = mix(C.GREEN, C.HEAT, t)
-        val hi = mix(rgb(0xc9ffe2), rgb(0xffd6b0), t)
+        val idle = !m.battOn
+        val bc = if (idle) m.batColor else mix(C.GREEN, C.HEAT, t)
+        val hi = if (idle) mix(bc, C.WHITE, 0.6f) else mix(rgb(0xc9ffe2), rgb(0xffd6b0), t)
         val bx = f.X(B[0]); val by = f.Y(B[1]); val bw = B[2] * K; val bh = B[3] * K
         val fh = (bh - 18 * K) * ((m.st?.battery ?: 0) / 100f).coerceIn(0.06f, 1f)
+        val dim = if (idle) 0.6f else 1f
         val fy = by + bh - 9 * K - fh
         val breath = if (moving) 0.85f + 0.15f * sinf(time * 2.4f) else 1f
         g.scale(1f, 1.4f, bx + bw / 2, by + bh / 2) {
-            g.circle(bx + bw / 2, by + bh / 2, bw * 0.95f, fill = radial(bx + bw / 2, by + bh / 2, bw * 0.95f, alpha(bc, (if (moving) 0.3f else 0.28f) * breath), alpha(bc, 0.09f), CLEAR))
+            g.circle(bx + bw / 2, by + bh / 2, bw * 0.95f, fill = radial(bx + bw / 2, by + bh / 2, bw * 0.95f, alpha(bc, (if (moving) 0.3f else 0.28f * dim * dim) * breath), alpha(bc, 0.09f * dim * dim), CLEAR))
         }
         g.rect(bx, by, bw, bh, radius = 16 * K, fill = alpha(rgb(0x07090a), 0.8f))
         if (moving) {
@@ -345,10 +354,10 @@ object CarPainter {
                 g.rect(bx + 9 * K, sy - fh * 0.4f, bw - 18 * K, fh * 0.4f, fill = linear(0f, sy - fh * 0.4f, 0f, sy, CLEAR, alpha(C.WHITE, 0.45f), CLEAR))
             }
         } else {
-            g.rect(bx + 9 * K, fy, bw - 18 * K, fh, radius = 9 * K, fill = alpha(bc, 0.6f))
+            g.rect(bx + 9 * K, fy, bw - 18 * K, fh, radius = 9 * K, fill = linear(0f, by + bh, 0f, fy, alpha(mix(bc, C.BLACK, 0.45f), 0.75f), alpha(bc, 0.75f * dim)))
         }
-        for ((w, s) in C.GLOWL) g.rect(bx, by, bw, bh, radius = 16 * K, stroke = if (s == 1f) (if (moving) hi else mix(bc, C.WHITE, 0.6f)) else alpha(bc, s * 1.4f), width = w)
-        g.rect(bx + bw * 0.34f, by - 16 * K, bw * 0.32f, 13 * K, radius = 4 * K, fill = alpha(bc, 0.85f))
+        for ((w, s) in C.GLOWL) g.rect(bx, by, bw, bh, radius = 16 * K, stroke = if (s == 1f) (if (moving) hi else alpha(hi, if (idle) 0.75f else 1f)) else alpha(bc, s * 1.4f * dim), width = w)
+        g.rect(bx + bw * 0.34f, by - 16 * K, bw * 0.32f, 13 * K, radius = 4 * K, fill = alpha(bc, 0.85f * dim))
         if (!moving) return
         if (m.charging) for (k in 0..2) {
             val ph = (time * 0.55f + k / 3f) % 1
@@ -431,7 +440,18 @@ object CarPainter {
         if (!fxOn) return
         val pulse = 0.6f + 0.4f * sinf(time * 7)
         val c = m.face.fxColor
-        if (fx in setOf("lock", "unlock", "climate-on", "climate-off")) {
+        if (fx == "lock" || fx == "unlock") {
+            // locking runs front to back, unlocking back to front
+            val ph = (time * 0.9f) % 1; val at = if (fx == "lock") 1010 - ph * 700 else 330 + ph * 700
+            for (left in listOf(true, false)) {
+                val pts = Body.SIDE.filter { abs(it[0] - at) < 130 }.map { floatArrayOf(f.X(it[0]), f.Y(if (left) it[1] - 5 else 705 - it[1])) }
+                if (pts.size < 3) continue
+                val a0 = pts.first()[0]; val a1 = pts.last()[0]
+                for ((w, a) in listOf(22f to 0.06f, 15f to 0.10f, 9f to 0.18f, 5f to 0.35f)) g.path(pts, stroke = linear(a0, 0f, a1, 0f, CLEAR, alpha(c, a), CLEAR), width = w, smooth = true)
+                g.path(pts, stroke = linear(a0, 0f, a1, 0f, CLEAR, C.WHITE, CLEAR), width = 2.4f, smooth = true)
+            }
+        }
+        if (fx in setOf("climate-on", "climate-off")) {
             for (k in 0..1) {
                 val ph = (time * 0.9f + k / 2f) % 1; val gg = ph * 16
                 g.rect(ix + 6 * K - gg, iy + 26 * K - gg, W - 12 * K + 2 * gg, H - 52 * K + 2 * gg, radius = 70 * K + gg, stroke = alpha(c, 0.55f * (1 - ph) * (1 - ph)), width = 1.2f)

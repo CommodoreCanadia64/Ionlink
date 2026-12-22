@@ -54,7 +54,7 @@ class Model(val stj: JSONObject?, val act: JSONObject?, val face: Face, val now:
     val st = stj?.let { St(it) }
     val ready = st?.battery != null
     val age = if (ready && st!!.updated != null) now - st.updated!! else 999999L
-    val busy = act != null && act.optString("state") == "running" && now - act.optLong("at") < 150
+    val busy = busy(act, now)
     val running = ready && st!!.climate == true && age < 1800
     val charging = ready && st!!.charging == true && age < 10800
     val precond = ready && st!!.precond == true && age < 3600
@@ -118,6 +118,17 @@ class Model(val stj: JSONObject?, val act: JSONObject?, val face: Face, val now:
     }
 
     companion object {
+        /** a command is still going; the cap is for one Android froze halfway (photos alone take over three minutes) */
+        fun busy(act: JSONObject?, now: Long) = act != null && act.optString("state") == "running" && now - act.optLong("at") < 600
+
+        /** the words for how a command went: "done" only when the car said so */
+        fun outcome(state: String, done: String, name: String, msg: String) = when (state) {
+            "done" -> done
+            "failed" -> "$name failed${if (msg.isNotEmpty()) ": $msg" else ""}"
+            "sent" -> "Sent to the car, no answer yet"
+            else -> "$name not confirmed: check the car"
+        }
+
         val SPOTKIND = mapOf("key" to (880f to 350f), "washer" to (1345f to 545f), "brake" to (1345f to 155f), "aux" to (1228f to 350f), "battery" to (302f to 226f),
             "service" to (1300f to 350f), "health" to (1300f to 350f), "recall" to (1300f to 350f))
         val TIREPOS = listOf(Triple(1227f, 20f, "front left"), Triple(1227f, 680f, "front right"), Triple(256f, 20f, "rear left"), Triple(256f, 680f, "rear right"))

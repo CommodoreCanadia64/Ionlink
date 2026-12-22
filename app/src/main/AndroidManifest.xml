@@ -21,5 +21,6 @@
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/car_widget" />
         </receiver>
         <receiver android:name=".UpdateReceiver" android:exported="false" />
+        <receiver android:name=".LockReceiver" android:exported="false" />
     </application>
 </manifest>
