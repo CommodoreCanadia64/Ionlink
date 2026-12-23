@@ -13,8 +13,8 @@ android {
         applicationId = "app.ionlink"
         minSdk = 31
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.5"
+        versionCode = 15
+        versionName = "1.8"
     }
     // signed with the car apps' own key when it's on this machine (~/projects/keys, backed up in the phone's
     // Documents), so an update always installs over the last one; anyone else builds with the usual debug key

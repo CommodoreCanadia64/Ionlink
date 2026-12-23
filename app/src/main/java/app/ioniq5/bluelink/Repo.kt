@@ -72,11 +72,12 @@ object Repo {
         val why = if (code == "setup" || code == "otp") code else if (e is java.io.IOException) "no connection to Bluelink" else (e.message ?: "error")
         old.put("ok", false).put("error", why).put("tried", now)
         stReal = old; write("status.json", old)
+        if (HomeLink.on(app)) scope.launch { HomeLink.send(app, old) }
     }
 
     /** the last report, to carry over what a new one leaves out: also after a failed check, which only marks it */
     private fun last() = stReal?.takeIf { it.has("model") }
-    private fun keep(s: JSONObject) { stReal = s; write("status.json", s) }
+    private fun keep(s: JSONObject) { stReal = s; write("status.json", s); if (HomeLink.on(app)) scope.launch { HomeLink.send(app, s) } }
 
     /** time to ask again: right after a failure two minutes is enough, else maxAge seconds */
     fun stale(maxAge: Long): Boolean {
@@ -92,7 +93,8 @@ object Repo {
     fun pollBlocking() {
         if (!session.signedIn) return
         try {
-            val s = bl.status(false, last(), light = true); keep(s)
+            val s = bl.status(false, last(), light = true); stReal = s; write("status.json", s)
+            HomeLink.send(app, s)   // waited for: Android may stop the app once the background check returns
             Notifier.check(app, s)
         } catch (e: Exception) { fail(e) }
     }

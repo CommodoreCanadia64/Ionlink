@@ -433,7 +433,7 @@ class MainActivity : Activity(), CarView.Host {
                 when (face.batTab) {
                     "trips" -> tripsTab(b, st)
                     "service" -> serviceTab(b, st)
-                    else -> batteryTab(b, m, st)
+                    else -> { batteryTab(b, m, st); homeLink(b) }
                 }
             }
             "camera" -> {
@@ -509,6 +509,31 @@ class MainActivity : Activity(), CarView.Host {
         val full = st.fullAC ?: 0
         return if (st.charging == true) listOfNotNull("charging to $target%", if (mins > 0) "${hm(mins)} left" else null, kw.ifEmpty { null }).joinToString(" · ")
         else if (st.plugged == true) (if (full > 0) "plugged in · full in ${hm(full)}" else "plugged in") else "unplugged"
+    }
+
+    // ---------- Home Assistant ----------
+
+    private fun homeLink(b: LinearLayout) {
+        val on = HomeLink.on(this); val err = HomeLink.error(this); val at = HomeLink.sentAt(this)
+        b.add(btn("Home Assistant", C.CYAN, "home", on, sub = if (!on) "show the car there" else if (err != "") "not reached" else if (at > 0) "sent ${(Repo.now - at) / 60} min ago" else "sending…") { homeDialog() }, 18f)
+        if (on && err != "") b.add(text(err, 12f, C.AMBER, lines = 3), 6f)
+    }
+
+    private fun homeDialog() {
+        val addr = field("address, like 192.168.1.10:8123", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI, HomeLink.address(this))
+        val code = field("code", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, HomeLink.code(this))
+        val note = text("Sends the battery, charging, lock, what's open, odometer, service and alerts after each check. Not where the car is.", 13f, C.DIM, lines = 4)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20f), dp(12f), dp(20f), 0); add(note); add(addr); add(code, 8f) }
+        val d = android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("Home Assistant").setView(col)
+            .setPositiveButton("Save", null).setNegativeButton("Cancel", null)
+            .apply { if (HomeLink.on(context)) setNeutralButton("Turn off") { _, _ -> HomeLink.off(this@MainActivity); render() } }.show()
+        // its own listener, so a mistake leaves the dialog open with what was typed
+        d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val a = HomeLink.tidy(addr.text.toString()); val c = HomeLink.tidyCode(code.text.toString())
+            if (a == null || c == null) { note.text = if (a == null) "That address can't be used. Outside your home network it has to start with https://" else "The code is letters, numbers and dashes, at least 6."; note.setTextColor(C.AMBER); return@setOnClickListener }
+            HomeLink.save(this, a, c); d.dismiss(); render()
+            Repo.scope.launch { HomeLink.send(applicationContext, Repo.stReal); main.post { render() } }
+        }
     }
 
     // ---------- signing in ----------

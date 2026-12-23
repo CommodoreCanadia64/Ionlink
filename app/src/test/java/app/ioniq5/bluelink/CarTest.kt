@@ -36,4 +36,27 @@ class CarTest {
         assertEquals("Charging stopped at 80%", Notifier.chargeEnd(80, false, 100, 80, true).first)
         assertEquals("Still plugged in.", Notifier.chargeEnd(80, false, null, null, true).second)
     }
+
+    @Test fun homeAddressesAreFilledInAndPlainHttpStaysAtHome() {
+        assertEquals("http://192.168.1.10:8123", HomeLink.tidy(" 192.168.1.10 "))
+        assertEquals("http://192.168.1.10:9000", HomeLink.tidy("http://192.168.1.10:9000/"))
+        assertEquals("http://homeassistant.local:8123", HomeLink.tidy("homeassistant.local:8123"))
+        assertEquals("https://ha.example.com", HomeLink.tidy("https://ha.example.com/"))
+        for (bad in listOf("", "http://example.com", "8.8.8.8:8123", "172.32.0.1", "ftp://192.168.1.10", "http://a:b@192.168.1.10", "not an address")) assertNull(bad, HomeLink.tidy(bad))
+        assertEquals("abcd-2345", HomeLink.tidyCode(" ABCD-2345 ")); assertNull(HomeLink.tidyCode("a/../b")); assertNull(HomeLink.tidyCode("abc"))
+    }
+
+    @Test fun homeGetsTheNumbersButNotThePlace() {
+        val s = JSONObject().put("ok", true).put("battery", 64).put("range", 287.4).put("plugged", true).put("charging", false).put("locked", true).put("updated", 1000).put("lat", 10.0).put("lon", 20.0)
+        val r = HomeLink.report(s)!!
+        assertEquals(setOf("battery", "range", "plugged", "charging", "locked", "updated", "open", "alerts"), r.keySet())
+        val more = HomeLink.report(JSONObject(s.toString()).put("health", 255).put("odometer", 8556.1).put("service", JSONObject().put("nextOdo", 12000)).put("trunk", true).put("chargeMinutes", 40)
+            .put("doors", JSONObject().put("front_left", true)).put("alerts", JSONArray().put(JSONObject().put("kind", "washer").put("text", "Washer fluid low").put("level", "warn"))))!!
+        assertFalse(more.has("health")); assertFalse(more.has("minutes")); assertFalse(more.has("lat")); assertFalse(more.has("lon"))
+        assertEquals(3444, more.getInt("service")); assertEquals("[\"Driver door\",\"Trunk\"]", more.getJSONArray("open").toString()); assertEquals("[\"Washer fluid low\"]", more.getJSONArray("alerts").toString())
+        assertEquals(64, r.getInt("battery")); assertEquals(287, r.getInt("range"))
+        assertEquals(1000, HomeLink.report(JSONObject(s.toString()).put("ok", false).put("error", "no signal"))!!.getInt("updated"))   // the last known one, with its age
+        assertNull(HomeLink.report(JSONObject(s.toString()).put("test", true)))
+        assertNull(HomeLink.report(JSONObject().put("ok", true)))
+    }
 }
